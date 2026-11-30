@@ -10111,6 +10111,42 @@ class L10nZh extends L10n {
   String get featuresPermissionResetDefault => '恢复默认';
 
   @override
+  String get feelSection => '声音与触感';
+
+  @override
+  String get feelHaptics => '触感反馈';
+
+  @override
+  String get feelHapticsHint => '点按和切换时轻震；完成、等你确认、提问、出错各有自己的节奏';
+
+  @override
+  String get feelStreamHaptics => '回复输出时轻震';
+
+  @override
+  String get feelStreamHapticsHint => '回复出来时跟着轻震：文字很轻，新段落稍重，代码更脆，工具开始和返回各一下';
+
+  @override
+  String get feelSounds => '界面音效';
+
+  @override
+  String get feelSoundsHint => '发送、长回复完成、等你确认、提问、出错、语音开关和切换模式时的提示音；手机静音时不响';
+
+  @override
+  String get feelLaunchSound => '启动音';
+
+  @override
+  String get feelLaunchSoundHint => '打开 App 时，启动画面配一段短音';
+
+  @override
+  String get searchKwFeelHaptics => '震动,振动,触感,触觉,马达,线性马达,haptic';
+
+  @override
+  String get searchKwFeelSounds => '声音,音效,提示音,完成提示,静音,sound';
+
+  @override
+  String get searchKwFeelLaunchSound => '启动音,开机音,启动音效,启动动画,开屏,launch sound';
+
+  @override
   String get fileImageName => '图片';
 
   @override
@@ -15626,6 +15662,23 @@ class L10nZh extends L10n {
   String get pluginsSettingsReadOnly => '这台主机的设置是只读的';
 
   @override
+  String get pluginsImportLocal => '从本地导入';
+
+  @override
+  String pluginsImportLocalConfirm(String name, String version) {
+    return '包名：$name · 版本：$version\n\n插件代码会在这台手机的本机引擎中运行。\n\n请只安装你信任的软件包。';
+  }
+
+  @override
+  String get pluginsImportLocalInvalid => '请选择用 npm pack 打包的 .tgz DSH 插件。';
+
+  @override
+  String get pluginsImportLocalTooLarge => '软件包过大：压缩包不能超过 32 MB，解压后不能超过 128 MB。';
+
+  @override
+  String get pluginsImportLocalReadFailed => '没能读取或保存软件包，请重新选择文件。';
+
+  @override
   String get pluginsImportLocalOnly => '只能导入到本机';
 
   @override
@@ -17121,6 +17174,9 @@ class L10nZh extends L10n {
   String get pullRequestClosed => '已关闭';
 
   @override
+  String get pullRequestOpen => '开着';
+
+  @override
   String pullRequestChecksShort(int passed, int total) {
     return 'CI $passed/$total';
   }
@@ -17191,6 +17247,14 @@ class L10nZh extends L10n {
 
   @override
   String get pullRequestChecksTruncated => '只列出了前 100 项';
+
+  @override
+  String pullRequestChecksShowRest(int count) {
+    return '其余 $count 项';
+  }
+
+  @override
+  String get pullRequestChecksHideRest => '收起';
 
   @override
   String get pullRequestReview => '评审';

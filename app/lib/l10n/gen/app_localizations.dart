@@ -18696,6 +18696,78 @@ abstract class L10n {
   /// **'恢复默认'**
   String get featuresPermissionResetDefault;
 
+  /// No description provided for @feelSection.
+  ///
+  /// In zh, this message translates to:
+  /// **'声音与触感'**
+  String get feelSection;
+
+  /// No description provided for @feelHaptics.
+  ///
+  /// In zh, this message translates to:
+  /// **'触感反馈'**
+  String get feelHaptics;
+
+  /// No description provided for @feelHapticsHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'点按和切换时轻震；完成、等你确认、提问、出错各有自己的节奏'**
+  String get feelHapticsHint;
+
+  /// No description provided for @feelStreamHaptics.
+  ///
+  /// In zh, this message translates to:
+  /// **'回复输出时轻震'**
+  String get feelStreamHaptics;
+
+  /// No description provided for @feelStreamHapticsHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'回复出来时跟着轻震：文字很轻，新段落稍重，代码更脆，工具开始和返回各一下'**
+  String get feelStreamHapticsHint;
+
+  /// No description provided for @feelSounds.
+  ///
+  /// In zh, this message translates to:
+  /// **'界面音效'**
+  String get feelSounds;
+
+  /// No description provided for @feelSoundsHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'发送、长回复完成、等你确认、提问、出错、语音开关和切换模式时的提示音；手机静音时不响'**
+  String get feelSoundsHint;
+
+  /// No description provided for @feelLaunchSound.
+  ///
+  /// In zh, this message translates to:
+  /// **'启动音'**
+  String get feelLaunchSound;
+
+  /// No description provided for @feelLaunchSoundHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开 App 时，启动画面配一段短音'**
+  String get feelLaunchSoundHint;
+
+  /// No description provided for @searchKwFeelHaptics.
+  ///
+  /// In zh, this message translates to:
+  /// **'震动,振动,触感,触觉,马达,线性马达,haptic'**
+  String get searchKwFeelHaptics;
+
+  /// No description provided for @searchKwFeelSounds.
+  ///
+  /// In zh, this message translates to:
+  /// **'声音,音效,提示音,完成提示,静音,sound'**
+  String get searchKwFeelSounds;
+
+  /// No description provided for @searchKwFeelLaunchSound.
+  ///
+  /// In zh, this message translates to:
+  /// **'启动音,开机音,启动音效,启动动画,开屏,launch sound'**
+  String get searchKwFeelLaunchSound;
+
   /// No description provided for @fileImageName.
   ///
   /// In zh, this message translates to:
@@ -28926,6 +28998,36 @@ abstract class L10n {
   /// **'这台主机的设置是只读的'**
   String get pluginsSettingsReadOnly;
 
+  /// No description provided for @pluginsImportLocal.
+  ///
+  /// In zh, this message translates to:
+  /// **'从本地导入'**
+  String get pluginsImportLocal;
+
+  /// No description provided for @pluginsImportLocalConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'包名：{name} · 版本：{version}\n\n插件代码会在这台手机的本机引擎中运行。\n\n请只安装你信任的软件包。'**
+  String pluginsImportLocalConfirm(String name, String version);
+
+  /// No description provided for @pluginsImportLocalInvalid.
+  ///
+  /// In zh, this message translates to:
+  /// **'请选择用 npm pack 打包的 .tgz DSH 插件。'**
+  String get pluginsImportLocalInvalid;
+
+  /// No description provided for @pluginsImportLocalTooLarge.
+  ///
+  /// In zh, this message translates to:
+  /// **'软件包过大：压缩包不能超过 32 MB，解压后不能超过 128 MB。'**
+  String get pluginsImportLocalTooLarge;
+
+  /// No description provided for @pluginsImportLocalReadFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'没能读取或保存软件包，请重新选择文件。'**
+  String get pluginsImportLocalReadFailed;
+
   /// No description provided for @pluginsImportLocalOnly.
   ///
   /// In zh, this message translates to:
@@ -31518,6 +31620,12 @@ abstract class L10n {
   /// **'已关闭'**
   String get pullRequestClosed;
 
+  /// No description provided for @pullRequestOpen.
+  ///
+  /// In zh, this message translates to:
+  /// **'开着'**
+  String get pullRequestOpen;
+
   /// No description provided for @pullRequestChecksShort.
   ///
   /// In zh, this message translates to:
@@ -31637,6 +31745,18 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'只列出了前 100 项'**
   String get pullRequestChecksTruncated;
+
+  /// No description provided for @pullRequestChecksShowRest.
+  ///
+  /// In zh, this message translates to:
+  /// **'其余 {count} 项'**
+  String pullRequestChecksShowRest(int count);
+
+  /// No description provided for @pullRequestChecksHideRest.
+  ///
+  /// In zh, this message translates to:
+  /// **'收起'**
+  String get pullRequestChecksHideRest;
 
   /// No description provided for @pullRequestReview.
   ///
