@@ -118,10 +118,32 @@ class PhoneSkillServiceTest {
         assertEquals("void", future.get(2, TimeUnit.SECONDS)!!.outcome)
 
         start()
+        val entries = PhoneSkillRuns::class.java.getDeclaredField("runs").apply { isAccessible = true }
+            .get(runs) as Map<*, *>
+        val run = checkNotNull(entries[key])
+        val entered = CountDownLatch(1)
+        val drained = object : CompletableFuture<PhoneSkillRuns.Drained?>() {
+            override fun get(): PhoneSkillRuns.Drained? {
+                // awaitFinish has claimed this Run before selecting its waiting object.
+                entered.countDown()
+                return super.get()
+            }
+        }
+        run.javaClass.getDeclaredField("drained").apply { isAccessible = true }.set(run, drained)
         val retired = CompletableFuture.supplyAsync { runs.awaitFinish(key, epoch) }
-        runs.retire()
-        try { assertNull(retired.get(2, TimeUnit.SECONDS)) }
-        catch (e: java.util.concurrent.ExecutionException) { assertTrue(e.cause is PhoneSkillProblem) }
+        try {
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            assertTrue(run.javaClass.getDeclaredField("claimed").apply { isAccessible = true }.getBoolean(run))
+            assertFalse(drained.isDone)
+            assertFalse(retired.isDone)
+            runs.retire()
+            assertNull(retired.get(2, TimeUnit.SECONDS))
+            val stale = assertThrows(PhoneSkillProblem::class.java) { runs.awaitFinish(key, epoch) }
+            assertEquals("changed", stale.code)
+        } finally {
+            drained.complete(null)
+            retired.get(2, TimeUnit.SECONDS)
+        }
     }
 
     @Test fun threeActionsProduceOneSingleUseDraftTicketAndAnEditableCard() {
@@ -337,6 +359,35 @@ class PhoneSkillServiceTest {
         assertFalse(drained.replayOnly)
         val reply = service.engine(mapOf("op" to "finish", "draft" to true, "observationComplete" to true), s, epoch, drained)
         assertTrue(reply["ticket"] is String)
+    }
+
+    @Test fun threeUncoveredOpensAfterAScriptDoNotScoreOrDraftAgain() {
+        val s = store()
+        val saved = installScript(s)
+        follow(s, saved)
+        val epoch = start()
+        scriptedAction(s, saved)
+        val replayed = s.get(document.name)
+        assertEquals(saved.status.uses + 1, replayed.status.uses)
+        assertEquals(listOf("ok"), replayed.status.recent)
+        repeat(3) { trace.finish(trace.beginOpen(owner, PhoneScreen.MAIN, traceApp), true, false, true) }
+        val drained = finish(epoch)
+        assertEquals(4, drained.trace.steps.size)
+        assertTrue(drained.trace.canLearn)
+        assertEquals("ok", drained.outcome)
+        assertTrue(drained.replayOnly)
+        assertFalse(drained.hasNaturalUse)
+        assertEquals(saved.document, drained.followed)
+        assertEquals(saved.readFingerprint, drained.followedFingerprint)
+        val reply = service.engine(mapOf("op" to "finish", "draft" to true, "observationComplete" to true),
+            s, epoch, drained)
+        assertTrue(reply.isEmpty())
+        val reopened = store()
+        val finished = reopened.get(document.name)
+        assertEquals(replayed.status, finished.status)
+        assertEquals(replayed.readFingerprint, finished.readFingerprint)
+        assertEquals(replayed.script, finished.script)
+        assertTrue(reopened.list().drafts.isEmpty())
     }
 
     @Test fun anOutsideOpenBeforeOrAfterAScriptDoesNotCountTheScriptAgain() {
