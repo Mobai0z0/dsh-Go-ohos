@@ -140,6 +140,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
             "phone_confirm_long_tap" -> R.string.phone_confirm_long_tap
             "phone_confirm_type" -> R.string.phone_confirm_type
             "phone_confirm_submit" -> R.string.phone_confirm_submit
+            "phone_confirm_existing_submit" -> R.string.phone_confirm_existing_submit
             "phone_confirm_tap_xy" -> R.string.phone_confirm_tap_xy
             "phone_confirm_background_coordinate" -> R.string.phone_confirm_background_coordinate
             "phone_confirm_visual_main" -> R.string.phone_confirm_visual_main
@@ -198,6 +199,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         commit = { prefs.edit().putString("skillReplayOutcomesV1", it).commit() },
         process = java.util.UUID.randomUUID().toString().replace("-", ""))
     private val skillRuns = PhoneSkillRuns(skillTrace)
+    override fun skillRepairTarget(owner: PhoneTasks.Owner) = skillRuns.repairTarget(owner)
     override fun recordPlanRun(owner: PhoneTasks.Owner, plan: PhonePlan, result: PhonePlanResult,
                                traceStart: Int?, traceEnd: Int?) {
         skillRuns.recordPlan(owner, plan, result, traceStart, traceEnd)
@@ -222,7 +224,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
             }
         }
         return PhoneSkillPlanResolver.resolve(name, params, owner, skillRuns, worker,
-            currentApps = system::currentSkillApps, onPrepared = onPrepared)
+            currentApps = system::currentSkillApps, onStateChange = learnedSkills::publishOutcome, onPrepared = onPrepared)
     }
     private fun learnsSkills() = prefs.getBoolean(K_LEARN_SKILLS, prefs.getBoolean(K_SKILL_PROMPT, true))
     private val learnedSkills = PhoneSkillService(skillRuns, ::learnsSkills, { on ->
@@ -539,7 +541,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
             LOCAL_OCR_POLICY_FIELD to MlKitLocalOcr.get(app).enabled)
     }
 
-    private fun label(pkg: String): String? = try {
+    internal fun label(pkg: String): String? = try {
         app.packageManager.getApplicationLabel(app.packageManager.getApplicationInfo(pkg, 0)).toString()
     } catch (_: Exception) {
         null
@@ -984,10 +986,10 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         // path (Runtime -> Bridge.stop), so capture the runtime only on the connection worker.
         val epoch = skillRuns.epoch()
         return {
+            val op = call.params["op"]
             val value = try {
                 val runtime = RuntimeController.get(app)
                 val origin = runtime.capturePhoneSkillOrigin()
-                val op = call.params["op"]
                 if (origin == null || skillRuns.epoch() != epoch || !runtime.phoneSkillOriginCurrent(origin) ||
                     !isEnabled() && op != "catalog" && op != "get") throw PhoneSkillProblem("unavailable", "Phone control is unavailable.")
                 val drained = if (call.params["op"] == "finish") {
@@ -1005,7 +1007,11 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
                     val result = learnedSkills.engine(call.params, it, epoch, drained)
                     if (op == "catalog") result + ("control" to isEnabled()) else result
                 }.get()
-            } catch (e: Exception) { skillError(e) }
+            } catch (e: Exception) {
+                val error = skillError(e)
+                if (op == "finish" || op == "offer") error + ("draftSkipped" to
+                    if (skillRuns.epoch() != epoch) "epoch" else "error:${error["error"]}") else error
+            }
             McpServer.result(call.id, value)
         }
     }
