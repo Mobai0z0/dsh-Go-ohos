@@ -329,6 +329,7 @@ class _CompanionAgentVisit {
   String? characterSourceKey;
   String? characterId;
   Timer? characterRetry;
+  Completer<bool>? pendingArrival;
   _CompanionPresence? presence;
   int? affinitySettledDay;
   ({CompanionMemoryOwner owner, String role, ({int tier, Object? settledDay}) display})? _affinityDisplay;
@@ -462,6 +463,7 @@ class _CompanionAgentVisit {
     captured.mapHandoff.close();
     captured.ui.detached();
     if (!identical(window, captured)) return;
+    finishPendingArrival(false);
     // This runs inside the Page's dispose: revoke without notifying. The
     // Visit's own close, or its changed() below, follows right after.
     if (!replacing) memory?.invalidateRawErase(this, notify: false);
@@ -538,6 +540,7 @@ class _CompanionAgentVisit {
     ref.read(companionSessionsProvider.notifier).retirePending();
     characterRetry?.cancel();
     characterRetry = null;
+    finishPendingArrival(false);
     characterSourceKey = sourceKey;
     characterId = null;
     bindCharacter(retryOnLock: true);
@@ -556,14 +559,19 @@ class _CompanionAgentVisit {
     snapshot = null;
     vitalsQueue = Future.value();
     if (memory case final owner?) {
-      unawaited(
-        ref
-            .read(companionWidgetProvider)
-            .clearMemoryLine(
-              archiveId: owner.store.archive['id']! as String,
-              controlRevision: owner.store.archive['control_revision']! as int,
-            ),
-      );
+      // Queue the clear before later words, even when only the last observed revision is readable.
+      var revision = controlRevision;
+      try {
+        revision = owner.store.archive['control_revision']! as int;
+      } on SqliteException catch (error) {
+        if (error.resultCode != SqlError.SQLITE_BUSY && error.resultCode != SqlError.SQLITE_LOCKED) {
+          rethrow;
+        }
+      }
+      unawaited(ref.read(companionWidgetProvider).clearMemoryLine(
+        archiveId: owner.store.archiveId,
+        controlRevision: revision,
+      ));
     }
     changed();
     observe(ui.initiativeView);
@@ -575,6 +583,7 @@ class _CompanionAgentVisit {
     if (owner == null || key == null) return;
     try {
       characterId = owner.store.ensureCompanionCharacter(sourceKey: key)['id']! as String;
+      finishPendingArrival(true);
     } on SqliteException catch (error) {
       if (!retryOnLock || (error.resultCode != SqlError.SQLITE_BUSY && error.resultCode != SqlError.SQLITE_LOCKED)) {
         rethrow;
@@ -582,7 +591,13 @@ class _CompanionAgentVisit {
       characterRetry ??= Timer(const Duration(seconds: 1), () {
         characterRetry = null;
         if (!active || characterSourceKey != key || characterId != null) return;
-        bindCharacter(retryOnLock: true);
+        try {
+          bindCharacter(retryOnLock: true);
+        } on SqliteException catch (error) {
+          finishPendingArrival(false);
+          ui.failed(error);
+          return;
+        }
         if (characterId != null) {
           changed();
           observe(ui.initiativeView);
@@ -1314,23 +1329,16 @@ class _CompanionAgentVisit {
       keepEvent();
       return;
     }
+    final displayGrant = owner.store.shownScreenMemoryGrant;
+    final CompanionShownScreenLine original = (
+      history: history, id: id, sessionId: phoneSession, characterId: role, hostKey: host == null ? null : companionHostKey(host),
+      words: said, saidAtUtc: now.wallMs, offsetMinutes: now.offsetMinutes, saw: detail.isEmpty ? null : detail,
+      appLabel: label == null || label.isEmpty ? null : label,
+    );
     await owner.saveShownScreenLine(() {
-      // A confirmed line belongs to its captured archive and speaker.
       late final MemoryRow saved;
       try {
-        saved = owner.store.submitMessage(
-          id: id,
-          sessionId: phoneSession,
-          sourceHostKey: host == null ? null : companionHostKey(host),
-          expectedScreenHistory: history,
-          role: 'assistant',
-          text: said,
-          saidAtUtc: now.wallMs,
-          offsetMinutes: now.offsetMinutes,
-          characterId: role,
-          screenSaw: detail.isEmpty ? null : detail,
-          screenAppLabel: label == null || label.isEmpty ? null : label,
-        );
+        saved = owner.store.saveShownScreenOriginal(original, displayGrant: displayGrant);
       } on DshRemoteException {
         final archive = owner.store.archive;
         if (archive['id'] != history.id || archive['history_after_seq'] != history.cutoff) return;
@@ -1350,11 +1358,12 @@ class _CompanionAgentVisit {
             screenLineTail = Future.value();
           }
           screenLineTail = screenLineTail.then((_) async {
-            bool canSend() => bound() && (saved['first_seq']! as int) > (owner.store.archive['history_after_seq']! as int);
-            if (!canSend()) return;
+            String? currentWords() => bound() ? owner.store.screenLineTextForDelivery(id, archiveId: history.id) : null;
+            final words = currentWords();
+            if (words == null) return;
             await client.appendCompanionScreenLine(
-              sessionId: hostSession, id: id, text: said, saidAtUtc: now.wallMs, source: source,
-              saw: saved['screen_saw'] as String?, canRetry: canSend,
+              sessionId: hostSession, id: id, text: words, saidAtUtc: now.wallMs, source: source,
+              saw: saved['screen_saw'] as String?, retryText: currentWords,
             );
           }).catchError((Object error) {
             debugPrint('Companion screen line $id was not delivered to $hostSession: $error');
@@ -1365,11 +1374,11 @@ class _CompanionAgentVisit {
       keepEvent();
       owner.changed();
       queueExtraction();
-    }, phoneId: hostSession == null ? id : null);
+    }, phoneId: hostSession == null ? id : null, original: original, displayGrant: displayGrant);
   }
 
-  Future<CompanionSnapshot?> refreshKeeper() async {
-    final current = captureCurrent();
+  Future<CompanionSnapshot?> refreshKeeper({bool Function()? isCurrent}) async {
+    final current = isCurrent ?? captureCurrent();
     final owner = await openMemory();
     if (!current()) return null;
     final role = characterId;
@@ -1444,11 +1453,22 @@ class _CompanionAgentVisit {
     }
   }
 
+  void finishPendingArrival(bool bound) {
+    pendingArrival?.complete(bound);
+    pendingArrival = null;
+  }
+
   Future<void> arrive({bool greet = true, bool Function()? windowCurrent}) async {
     final visitCurrent = captureCurrent();
     final arrivalUi = ui;
     bool current() => visitCurrent() && (windowCurrent?.call() ?? identical(arrivalUi, ui));
-    final value = await refreshKeeper();
+    if (characterRetry != null && characterId == null) {
+      // The new stage can load while the selected role is waiting for SQLite.
+      finishPendingArrival(false);
+      final binding = pendingArrival = Completer<bool>();
+      if (!await binding.future || !current()) return;
+    }
+    final value = await refreshKeeper(isCurrent: current);
     if (!current()) return;
     if (greet) await arrivalUi.greet(value?.vitals.lastVisitAt, current);
     if (current() && value != null && arrivalUi.initiativeView.visible) event('visit');
@@ -1534,9 +1554,12 @@ class _CompanionAgentVisit {
       return;
     }
     try {
-      final settled = owner.store.settleCompanionAffinity(nowMs: now.wallMs, offsetMinutes: now.offsetMinutes);
+      owner.store.settleCompanionAffinity(nowMs: now.wallMs, offsetMinutes: now.offsetMinutes);
+      _affinityDisplay = null;
       affinitySettledDay = day;
-      if (settled.isNotEmpty) owner.changed();
+      // A retry that only finishes an earlier seal returns no rows, but the
+      // room still shows the previous day until it is told to read again.
+      owner.changed();
     } on Object {
       // The SDK watermark remains authoritative; another actual observation
       // can retry without inventing activity or requiring a model request.
@@ -2057,6 +2080,7 @@ class _CompanionAgentVisit {
     notices?.close();
     notices = null;
     closed = true;
+    finishPendingArrival(false);
     characterRetry?.cancel();
     stop(discard: true);
     fullSession?.close();

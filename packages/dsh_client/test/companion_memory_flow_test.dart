@@ -269,6 +269,53 @@ void main() {
   });
 
   group('durable source and ordered queue', () {
+    for (final host in [false, true]) {
+      for (final after in ['same', 'edit', 'delete', 'later control']) {
+        test('cold reply after an in-turn forget: host=$host, $after', () {
+          store.saveManual(const CompanionMemory(id: manualCard, text: '以前喜欢红色。'),
+              expectedRowRev: null, currentValueChange: true, realityKnown: true);
+          final source = submit('question', '把那条颜色偏好忘掉，聊天原文留着。');
+          final turn = store.beginAgentTurn(messageId: 'question', expectedSourceRev: 1,
+              shownCardRevisions: {manualCard: store.cards().single['row_rev']! as int});
+          final forgotten = store.applyAgentMemoryTool(turnId: turn['id']! as String, callId: 'forget-color',
+              toolName: 'forget', input: {'card': manualCard});
+          expect(forgotten.applied, isTrue);
+          expect(store.archive['history_after_seq']! as int, greaterThanOrEqualTo(source['first_seq']! as int));
+          final request = host ? 'host-1' : reserve(category: 'chat', input: 2, output: 1)!;
+          if (!host) store.markRequestSent(request);
+          final when = DateTime.fromMillisecondsSinceEpoch(now, isUtc: true);
+          const words = '好的，那条偏好已经忘掉。';
+          final replyId = 'reply:question:$request';
+          final lock = sqlite3.open(store.databasePath)..execute('BEGIN IMMEDIATE');
+          database.execute('PRAGMA busy_timeout=0');
+          try {
+            expect(() => store.submitMessage(id: replyId, role: 'assistant', text: words, sessionId: 'room-a',
+                saidAtUtc: now, offsetMinutes: 0, expectedControlRevision: forgotten.controlRevision),
+                throwsA(isA<SqliteException>().having((e) => e.resultCode, 'SQLite result', SqlError.SQLITE_BUSY)));
+            final kept = host
+                ? store.deferConfirmedHostReply(source: source, requestId: request,
+                    controlRevision: forgotten.controlRevision, text: words, saidAt: when)
+                : store.deferCompletedChatReply(source: source, requestId: request,
+                    controlRevision: forgotten.controlRevision, text: words, saidAt: when,
+                    provider: 'deepseek', model: 'deepseek-flash', usage: usage(input: 2, output: 1));
+            expect(kept, isTrue);
+          } finally {
+            lock.close();
+          }
+          if (after == 'edit') store.editMessage(id: 'question', expectedSourceRev: 1, text: '我改了这个问题。');
+          if (after == 'delete') store.deleteMessage(id: 'question', expectedSourceRev: 1);
+          if (after == 'later control') {
+            store.saveManual(CompanionMemory(id: id(), text: '另一条偏好。'),
+                expectedRowRev: null, currentValueChange: true, realityKnown: true);
+          }
+          reopen();
+          expect(store.messages().where((m) => m['id'] == replyId).map((m) => m['text']),
+              after == 'same' ? [words] : isEmpty);
+          expect(store.cards().where((c) => c['id'] == manualCard), isEmpty);
+        });
+      }
+    }
+
     test('a new light conversation persists its identity and keeps old visible history out of the model', () {
       final first = store.lightSessionId;
       expect(first, startsWith('light:'));
@@ -3161,10 +3208,14 @@ void main() {
       ('complete', true, true, 'complete'),
       ('max_tokens', true, true, 'max_tokens'),
       ('refusal', true, true, 'refusal'),
+      ('tool_calls', true, true, 'tool_calls'),
+      ('tool-calls', true, true, 'tool-calls'),
+      ('tool-calls', false, true, 'interrupted'),
+      ('tool-calls', true, false, 'dispatch_unknown'),
       ('incomplete', false, true, 'interrupted'),
       ('complete', true, false, 'dispatch_unknown'),
     ]) {
-      test('cold open respects the stored final outcome $label (sent: $sent)', () {
+      test('cold open respects the stored final outcome $label (sent: $sent, complete: $finished)', () {
         final request = reserve(category: 'chat')!;
         if (sent) {
           store.markRequestSent(request);
@@ -3185,6 +3236,19 @@ void main() {
         }
       });
     }
+
+    test('cold open repairs a complete Host tool receipt marked interrupted by an older reader', () {
+      final id = reserve(category: 'chat')!;
+      store.markRequestSent(id);
+      final raw = {...usage(input: 12, read: 0, write: 0, output: 8), 'terminal': 'tool-calls', 'stop_reason': 'tool_use'};
+      store.recordUsage(id, raw);
+      database.execute("UPDATE memory_requests SET state='interrupted',terminal='interrupted' WHERE id=?", [id]);
+      final old = store.requests().single;
+      for (var i = 0; i < 2; i++) {
+        reopen();
+        expect(store.requests().single, {...old, 'state': 'finished', 'terminal': 'tool-calls'});
+      }
+    });
 
     test('an unreadable old receipt leaves saved chat accessible on cold open', () {
       submit('saved-message', '上次看到这里。');
