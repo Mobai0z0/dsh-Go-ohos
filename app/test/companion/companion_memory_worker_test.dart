@@ -264,6 +264,47 @@ class _Phone {
 }
 
 void main() {
+  for (final end in ['tool_use', 'max_tokens', 'connection closed']) {
+    test('a memory tool split over Messages data lines keeps its original terminal: $end', () async {
+      final phone = _Phone();
+      const source = 'envelope-source';
+      const words = '车票收进了蓝信封。';
+      phone.say(source, words);
+      var posts = 0;
+      final worker = phone.withHttp((request) async {
+        posts++;
+        if (posts > 1) return _reply('记好了。');
+        final tool = _tool('remember', jsonEncode({'source': source, 'text': words}));
+        final stream = StringBuffer();
+        for (final line in const LineSplitter().convert(tool.body)) {
+          if (!line.startsWith('data: ')) continue;
+          final event = jsonDecode(line.substring(6)) as Map<String, Object?>;
+          if (event['type'] == 'message_delta' && end == 'max_tokens') {
+            (event['delta'] as Map)['stop_reason'] = end;
+          }
+          if (event['type'] == 'message_stop' && end == 'connection closed') continue;
+          for (final data in const JsonEncoder.withIndent(' ').convert(event).split('\n')) {
+            stream.writeln('data: $data');
+          }
+          stream.writeln();
+        }
+        return http.Response.bytes(utf8.encode(stream.toString()), 200, headers: {'content-type': 'text/event-stream'});
+      });
+      await worker.extract(forceTail: true, offsetMinutes: 480);
+      final complete = end == 'tool_use';
+      expect(posts, complete ? 2 : 1);
+      expect(phone.store.cards().map((card) => card['text']), complete ? [words] : isEmpty);
+      final requests = phone.store.requests();
+      expect(requests, hasLength(posts));
+      final expectedTerminal = end == 'max_tokens' ? 'max_tokens' : (complete ? 'complete' : 'incomplete');
+      expect(requests.map((row) => row['terminal']), everyElement(expectedTerminal));
+      for (final row in requests) {
+        expect(row['input_uncached'], 20);
+        expect(row['output_tokens'], 12);
+      }
+    });
+  }
+
   // Retained legacy Store API: use the actual app input estimator.
   test('legacy replacement retires an edited pending original outside its complete batch', () async {
     final directory = await Directory.systemTemp.createTemp('companion-legacy-replaced-source-');
@@ -934,6 +975,94 @@ void main() {
     expect(phone.store.followups().single['state'], 'pending');
     expect(phone.store.isFollowupCurrent(capture, nowMs: phone.now), isTrue);
   });
+
+  for (final invitation in [true, false]) {
+    for (final locked in [false, true]) {
+      for (final retired in [true, false]) {
+        test(
+          'a wording request keeps its receipt after closing (invitation: $invitation, locked: $locked, retired: $retired)',
+          () async {
+            final directory = Directory.systemTemp.createTempSync('companion-wording-');
+            addTearDown(() => directory.deleteSync(recursive: true));
+            final path = '${directory.path}/memory.sqlite';
+            final phone = _Phone(sqlite3.open(path));
+            phone.db.execute('PRAGMA busy_timeout=0');
+            final selected = invitation ? phone.invite() : phone.sharedTopic();
+            final started = Completer<void>();
+            final answer = Completer<http.Response>();
+            var posts = 0;
+            final route = CompanionLightMemoryTransport(
+              apiKey: () => 'test',
+              client: () => MockClient((request) {
+                posts++;
+                started.complete();
+                return answer.future;
+              }),
+            );
+            final room = Object();
+            phone.memory.enter(room, transport: () => route, estimateTokens: estimateCompanionMemoryTokens);
+            final wording = invitation
+                ? phone.memory.followup(room, selected, persona: '自然', offsetMinutes: 480, isCurrent: () => true)
+                : phone.memory.memoryInitiative(
+                    room,
+                    selected,
+                    persona: '自然',
+                    offsetMinutes: 480,
+                    isCurrent: () => true,
+                  );
+            await started.future.timeout(const Duration(seconds: 5));
+            final original = phone.store.requests().single;
+            expect(original['sent_at_ms'], isNotNull);
+            if (retired) {
+              phone.store.deleteMessage(id: invitation ? 'invitation' : 'shared-topic-source', expectedSourceRev: 1);
+            }
+            final writer = sqlite3.open(path);
+            String? proposed;
+            SqliteException? failure;
+            try {
+              if (locked) writer.execute('BEGIN IMMEDIATE');
+              answer.complete(_reply('{"action":"line","text":"那件事怎样了？"}'));
+              try {
+                proposed = await wording;
+              } on SqliteException catch (error) {
+                failure = error;
+              }
+              phone.dispose();
+              await pumpEventQueue();
+              expect(() => phone.db.select('SELECT 1'), throwsStateError);
+            } finally {
+              if (locked) writer.execute('ROLLBACK');
+              writer.close();
+            }
+
+            final coldDb = sqlite3.open(path);
+            final cold = CompanionMemoryStore(coldDb, nowMilliseconds: () => phone.now);
+            try {
+              final receipt = cold.requests().single;
+              expect(
+                [receipt['id'], receipt['category'], receipt['batch_id'], receipt['sent_at_ms']],
+                [original['id'], 'followup', original['batch_id'], original['sent_at_ms']],
+              );
+              expect(
+                [receipt['state'], receipt['terminal'], receipt['input_uncached'], receipt['output_tokens']],
+                ['finished', 'complete', 20, 12],
+              );
+              expect((receipt['raw_usage']! as Map)['final_usage'], _usage);
+              expect(posts, 1);
+              // Under the lock the optional question is dropped; only its receipt survives.
+              expect(failure?.resultCode, locked ? SqlError.SQLITE_BUSY : null);
+              expect(proposed, retired || locked ? null : '那件事怎样了？');
+              expect(cold.cards().isEmpty, retired);
+              expect(cold.messages().isEmpty, retired);
+              expect(coldDb.select('SELECT * FROM memory_initiative_spends'), isEmpty);
+            } finally {
+              cold.close();
+            }
+          },
+        );
+      }
+    }
+  }
 
   for (final silent in [false, true]) {
     test('shared memory wording sends current memory without a user invitation: silent=$silent', () async {
@@ -1821,6 +1950,80 @@ void main() {
       expect(phone.store.requests(), hasLength(2));
       expect(phone.store.cards(), isEmpty);
     });
+  }
+
+  for (final (kind, erase) in [('extract', false), ('organize', false), ('extract', true), ('organize', true)]) {
+    for (final locked in [false, true]) {
+      test('a retired $kind keeps its late usage across archive close (locked: $locked, deleted: $erase)', () async {
+        final directory = Directory.systemTemp.createTempSync('companion-late-usage-');
+        addTearDown(() => directory.deleteSync(recursive: true));
+        final path = '${directory.path}/memory.sqlite';
+        final phone = _Phone(sqlite3.open(path));
+        phone.db.execute('PRAGMA busy_timeout=0');
+        phone.say('ticket', '蓝色信封装着车票。');
+        if (kind == 'organize') phone.now += Duration.millisecondsPerDay;
+        final started = Completer<void>();
+        final answer = Completer<http.Response>();
+        var posts = 0;
+        final route = CompanionLightMemoryTransport(apiKey: () => 'test', client: () => MockClient((request) {
+          posts++;
+          expect(_input(request)['kind'], kind);
+          started.complete();
+          return answer.future;
+        }));
+        final room = Object();
+        phone.memory.enter(room, transport: () => route, estimateTokens: estimateCompanionMemoryTokens);
+        final running = kind == 'extract'
+            ? phone.memory.extract(room, forceTail: true, offsetMinutes: 480)
+            : phone.memory.consolidate(room, offsetMinutes: 480);
+        await started.future.timeout(const Duration(seconds: 5));
+        final original = phone.store.requests().single;
+        expect(original['sent_at_ms'], isNotNull);
+        if (erase) {
+          phone.store.deleteMessage(id: 'ticket', expectedSourceRev: 1);
+        } else {
+          phone.store.editMessage(id: 'ticket', expectedSourceRev: 1, text: '车票在绿色信封里。');
+        }
+        final writer = sqlite3.open(path);
+        CompanionMemoryWork? work;
+        try {
+          if (locked) writer.execute('BEGIN IMMEDIATE');
+          answer.complete(_tool('remember', jsonEncode({'text': '蓝色信封装着车票。', 'source': 'ticket'})));
+          try {
+            work = await running;
+          } on SqliteException catch (error) {
+            if (error.resultCode != SqlError.SQLITE_BUSY) rethrow;
+          }
+          phone.dispose();
+          await pumpEventQueue();
+          expect(() => phone.db.select('SELECT 1'), throwsStateError);
+        } finally {
+          if (locked) writer.execute('ROLLBACK');
+          writer.close();
+        }
+
+        final cold = CompanionMemoryStore(sqlite3.open(path), nowMilliseconds: () => phone.now);
+        try {
+          final row = cold.requests().single;
+          expect([row['id'], row['category'], row['sent_at_ms']], [original['id'], kind, original['sent_at_ms']]);
+          expect([row['state'], row['terminal'], row['input_uncached'], row['output_tokens']], ['finished', 'complete', 20, 12]);
+          expect((row['raw_usage']! as Map)['final_usage'], _usage);
+          expect(work, CompanionMemoryWork.stale);
+          expect(posts, 1);
+          expect(cold.cards(), isEmpty);
+          final pending = cold.nextBatch(forceTail: true, estimateTokens: (text) => text.length);
+          if (erase) {
+            expect(cold.messages(), isEmpty);
+            expect(pending, isNull);
+          } else {
+            expect(cold.messages().single, allOf(containsPair('source_rev', 2), containsPair('text', '车票在绿色信封里。')));
+            expect(pending!.sources.single['source_rev'], 2);
+          }
+        } finally {
+          cold.close();
+        }
+      });
+    }
   }
 
   test('A2 editing an original source retires a late tool response without changing its original clock', () async {

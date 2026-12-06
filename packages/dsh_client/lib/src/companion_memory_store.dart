@@ -2,6 +2,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:io' show File;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -22,8 +23,10 @@ part 'companion_agent_memory_store.dart';
 part 'companion_memory_scope_store.dart';
 part 'companion_memory_maintenance_store.dart';
 part 'companion_affinity_store.dart';
+part 'companion_affinity_settlement.dart';
 part 'companion_memory_embedding_store.dart';
 part 'companion_notice_store.dart';
+part 'companion_screen_usage_store.dart';
 
 const _memoryEvidenceSelect = '''
   SELECT s.*, m.role, m.scope, m.first_seq, m.said_at_utc, m.offset_minutes, m.edited_at_utc
@@ -135,7 +138,7 @@ class CompanionMemoryStore {
       _db.execute('PRAGMA foreign_keys = ON');
       _db.execute('PRAGMA busy_timeout = 1000');
       final version = _db.select('PRAGMA user_version').single['user_version'] as int;
-      if (version > 23) {
+      if (version > 24) {
         throw const DshRemoteException('companion/newer-store', 'This memory store needs a newer app', {'status': 409});
       }
       if (version == 0) {
@@ -425,17 +428,39 @@ class CompanionMemoryStore {
           _db.execute('PRAGMA user_version = 23');
         });
       }
+      if (version < 24) {
+        _transaction(() {
+          if (_db.userVersion >= 24) return;
+          // A copy prepared for a v23 reader can still contain its recorded frame boundaries.
+          final columns = _db.select('PRAGMA table_info(memory_affinity_presentations)');
+          if (!columns.any((row) => row['name'] == 'answer_from_seq')) {
+            _db.execute('ALTER TABLE memory_affinity_presentations ADD COLUMN answer_from_seq INTEGER');
+          }
+          _db.execute('PRAGMA user_version = 24');
+        });
+      }
       _transaction(() {
         // Chat reads a separate window of screen speech, even when the room has none.
         _db.execute('''CREATE INDEX IF NOT EXISTS memory_messages_screen_history
           ON memory_messages(character_id,session_id,first_seq)
           WHERE scope='real' AND role='assistant' AND substr(id,1,7)='screen:' ''');
+        _db.execute('''CREATE INDEX IF NOT EXISTS memory_messages_screen_log
+          ON memory_messages(character_id,$_logSpeechKey,first_seq) WHERE $_logSpeech''');
         // Existing v21 files also need the lookup for sent, unfinished requests.
         _db.execute('''CREATE INDEX IF NOT EXISTS memory_organize_inflight_clock ON memory_requests(sent_at_ms)
           WHERE category='organize' AND terminal IS NULL''');
+        _db.execute('''CREATE INDEX IF NOT EXISTS memory_messages_screen_replay
+          ON memory_messages(character_id,id) WHERE scope='real' AND substr(id,1,7)='screen:' ''');
         // Old v22 files already contain the creation receipts used on cold retry.
         _db.execute('''CREATE INDEX IF NOT EXISTS memory_agent_applied_remember_digest ON memory_agent_calls(input_sha256)
           WHERE tool_name='remember' AND state='applied' AND changed_cards!='[]' AND target_id IS NOT NULL''');
+        // A v23 retry can recover an invitation by its exact source and successful call receipt.
+        _db.execute('''
+          CREATE INDEX IF NOT EXISTS memory_agent_invitation_source ON memory_followups(message_id,source_rev)
+            WHERE agent_origin=1;
+          CREATE INDEX IF NOT EXISTS memory_agent_applied_invitation ON memory_agent_calls(target_id)
+            WHERE tool_name='ask_later' AND state='applied';
+        ''');
         // Retire old turns while keeping unfinished sources pending. Original
         // request receipts and committed cards survive the next extraction.
         _retireAgentMaintenanceOnOpen();
@@ -448,31 +473,57 @@ class CompanionMemoryStore {
         // A response captured by the previous process cannot own a new batch.
         // Its sent/uncertain request receipt keeps the existing budget hold.
         _db.execute('DELETE FROM memory_merge_batches');
+        // Reconnect visits the outstanding deliveries for one Host in observation order.
+        _db.execute('''CREATE INDEX IF NOT EXISTS memory_host_chat_pending
+          ON memory_host_chat_deliveries(host_key,observed_at_ms,id) WHERE state!='settled'
+        ''');
         _db.execute(
           "UPDATE memory_requests SET state='released', terminal='not_sent' "
           "WHERE sent_at_ms IS NULL AND state='reserved'",
         );
-        _db.execute(
-          "UPDATE memory_requests SET state='interrupted', terminal='interrupted' "
-          "WHERE sent_at_ms IS NOT NULL AND terminal IS NULL",
-        );
+        for (final row in _db.select(
+          'SELECT id,provider,model,raw_usage FROM memory_requests '
+          'WHERE sent_at_ms IS NOT NULL AND terminal IS NULL',
+        )) {
+          final terminal = _completedRequestTerminal(row);
+          _db.execute('UPDATE memory_requests SET state=?,terminal=? WHERE id=?', [
+            terminal == null ? 'interrupted' : 'finished',
+            terminal ?? 'interrupted',
+            row['id'],
+          ]);
+        }
         _db.execute(
           "UPDATE memory_followups SET state='maybe_shown',reason='presentation_unknown',row_rev=row_rev+1 "
           "WHERE state='reserved' AND id IN (SELECT opportunity_id FROM memory_initiative_spends WHERE state='reserved')",
         );
         _db.execute("UPDATE memory_initiative_spends SET state='unknown' WHERE state='reserved'");
+        _db.execute('''CREATE INDEX IF NOT EXISTS memory_request_budget_clock
+          ON memory_requests($_latestRequestClock) WHERE $_sharedBudgetRows''');
       });
+      _presenceArchiveId = archive['id']! as String;
+      _retryWordingUsage();
       if (!screenMemoryEnabled) _retireDisabledScreenMemory();
+      retryDeferredScreenUsage();
+      _retryMaintenanceUsage();
     } catch (_) {
       _db.close();
       rethrow;
     }
   }
 
+  // NULL identifies requests with no dispatch observation. For every other
+  // row this clock bounds the effective budget time, even after a clock jump.
+  static const _latestRequestClock =
+      'MAX(reserved_at_ms,COALESCE(sent_at_ms,uncertain_at_ms),COALESCE(uncertain_at_ms,sent_at_ms))';
+  static const _sharedBudgetRows = "category!='chat' AND state!='released'";
+
   final Database _db;
+  late final String _mainFile =
+      _db.select('PRAGMA database_list').firstWhere((row) => row['name'] == 'main')['file'] as String;
   final String? Function(String archive, String? character, String session, String id)? _legacyScreenHost;
   final int Function() _now;
   final String Function() _createId;
+  late final String _presenceArchiveId;
   bool _screenMemoryEnabled;
   late CompanionMemoryBudget _requestBudget;
 
@@ -484,6 +535,8 @@ class CompanionMemoryStore {
     _controlRevisionQuery?.close();
     _db.close();
   }
+
+  String get databasePath => _mainFile;
 
   MemoryRow get archive => Map<String, Object?>.from(_db.select('SELECT * FROM memory_archive').single);
 
@@ -871,9 +924,11 @@ class CompanionMemoryStore {
     String? zoneId,
     int? offsetSeconds,
     String? characterId,
+    int? expectedControlRevision,
     String? screenSaw,
     String? screenAppLabel,
     String? sourceHostKey,
+    ({String id, int cutoff})? expectedScreenHistory,
   }) {
     _messageText(text);
     if (screenSaw != null) _messageText(screenSaw);
@@ -894,7 +949,14 @@ class CompanionMemoryStore {
       throw const DshRemoteException('companion/invalid-request', 'Invalid companion source', {'status': 400});
     }
     return _transaction(() {
+      if (expectedScreenHistory != null) {
+        final scope = archive;
+        if (scope['id'] != expectedScreenHistory.id || scope['history_after_seq'] != expectedScreenHistory.cutoff) {
+          throw _conflict;
+        }
+      }
       _checkMemoryCharacter(characterId);
+      if (expectedControlRevision != null && !hasControlRevision(expectedControlRevision)) throw _conflict;
       if (_db.select('SELECT 1 FROM memory_deleted_messages WHERE id=?', [id]).isNotEmpty) {
         throw const DshRemoteException('companion/deleted-source', 'This original companion message was deleted', {
           'status': 410,
@@ -992,7 +1054,8 @@ class CompanionMemoryStore {
       }
       final excluded = [
         for (final fact in (jsonDecode(rows.single['excluded_facts'] as String) as List).cast<MemoryRow>())
-          ?_editedSourceExclusion(previous, text, fact),
+          if (_editedSourceExclusion(previous, text, fact) case final edited?)
+            _saveLineBreakSpans(text, expectedSourceRev + 1, edited),
       ];
       final fullyExcluded = excluded.isNotEmpty &&
           _remainingSourceQuotes(text, excluded, expectedSourceRev + 1).isEmpty;
@@ -1095,6 +1158,11 @@ class CompanionMemoryStore {
     };
   }
 
+  static const _logSpeech = "role='assistant' AND substr(id,1,7)='screen:'";
+  static const _unboundLogSpeech = "substr(id,1,8)='screen::' AND length(id)>8 AND instr(substr(id,9),':')=0";
+  // Bound speech is found by its original ID prefix, unbound speech by its phone session and sequence.
+  static const _logSpeechKey = 'CASE WHEN $_unboundLogSpeech THEN session_id ELSE id END';
+
   /// Saved screen speech for the room log, including old phone conversations
   /// bound to this host session. Only unbound speech uses the current phone and
   /// room cutoff; display history is independent of the model-history cutoff.
@@ -1106,19 +1174,17 @@ class CompanionMemoryStore {
   }) {
     final prefix = 'screen:$hostSessionId:';
     final length = prefix.runes.length;
-    // The final colon separates the host session from the canonical line id.
-    // A prefix alone would also admit host:part into host. These comparisons
-    // are literal, including session names containing SQL wildcard characters.
+    // ':' and ';' bound the literal prefix, even for nested or non-BMP session names.
     final rows = _db.select('''
-      SELECT m.* FROM memory_messages m
-      WHERE m.role='assistant' AND m.character_id IS ? AND (
-        (?<>'' AND substr(m.id,1,?)=? AND length(m.id)>?
-          AND instr(substr(m.id,?),':')=0)
-        OR (m.session_id=? AND m.first_seq>? AND substr(m.id,1,8)='screen::'
-          AND length(m.id)>8 AND instr(substr(m.id,9),':')=0)
-      )
-      ORDER BY m.first_seq ASC
-    ''', [characterId, hostSessionId, length, prefix, length, length + 1, phoneSessionId, phoneAfterSeq]);
+      SELECT * FROM memory_messages WHERE $_logSpeech AND character_id IS ? AND NOT ($_unboundLogSpeech)
+        AND ?<>'' AND $_logSpeechKey>=? AND $_logSpeechKey<?
+        AND length(id)>? AND instr(substr(id,?),':')=0
+      UNION ALL
+      SELECT * FROM memory_messages WHERE $_logSpeech AND character_id IS ? AND $_unboundLogSpeech
+        AND $_logSpeechKey=? AND first_seq>?
+      ORDER BY first_seq ASC
+    ''', [characterId, hostSessionId, prefix, 'screen:$hostSessionId;', length, length + 1,
+      characterId, phoneSessionId, phoneAfterSeq]);
     return [for (final row in rows) Map<String, Object?>.from(row)];
   }
 
@@ -1175,6 +1241,13 @@ class CompanionMemoryStore {
     if (sinceUtcMs != null) {
       where.add('m.said_at_utc>=?');
       values.add(sinceUtcMs);
+    }
+    if (sessionId == null && idPrefix != null && idPrefix.startsWith('screen:') &&
+        idPrefix != 'screen:' && idPrefix.endsWith(':')) {
+      // Bound replay spans phone conversations. ':' and ';' delimit the exact
+      // host prefix within the character's index, even for wildcard characters.
+      where.add("substr(m.id,1,7)='screen:' AND m.id>=? AND m.id<?");
+      values.addAll([idPrefix, '${idPrefix.substring(0, idPrefix.length - 1)};']);
     }
     if (filterCharacter) {
       _checkMemoryCharacter(characterId);
@@ -1853,13 +1926,14 @@ class CompanionMemoryStore {
         final excluded = {
           ...previousExclusions,
           for (final card in matched)
-            card['text'] as String: {
-              if (previousExclusions[card['text']]?['v19_rev'] == source['source_rev']) ...{
-                'v19_rev': source['source_rev'],
-                'v19_spans': previousExclusions[card['text']]!['v19_spans'],
-              },
+            card['text'] as String: _saveLineBreakSpans(source['text'] as String, source['source_rev'] as int, {
+              if (previousExclusions[card['text']] case final prior? when prior['v19_rev'] == source['source_rev'])
+                ...prior,
               'text': card['text'], 'after_seq': afterSeq,
-            },
+              // Unmarked old rows may have been written before the separator change.
+              'legacy_clauses': previousExclusions.containsKey(card['text']) &&
+                  previousExclusions[card['text']]?['legacy_clauses'] != false,
+            }),
         };
         _db.execute('UPDATE memory_events SET excluded_facts=? WHERE seq=?', [
           jsonEncode(excluded.values.toList()), source['event_seq'],
@@ -1894,8 +1968,8 @@ class CompanionMemoryStore {
   }
 
   // Same sentence spans as the spoken text, so 「我喝咖啡不加糖！」 in a detail is the forgotten 「…。」 too.
-  bool _screenDetailContainsFact(MemoryRow source, MemoryRow fact) =>
-      [source['screen_saw'], source['screen_app_label']].whereType<String>().any((detail) => _screenDetailHas(detail, fact));
+  bool _screenDetailContainsFact(MemoryRow source, MemoryRow fact, {bool stored = false}) =>
+      [source['screen_saw'], source['screen_app_label']].whereType<String>().any((detail) => _screenDetailHas(detail, fact, stored: stored));
 
   static const _screenSentenceEnd = r'[。.!！?？][\t\p{Zs}]*';
   static final _quotedScreenSentence = RegExp(
@@ -1909,9 +1983,10 @@ class CompanionMemoryStore {
   // cannot open a new one (for example, the inch mark in a 15" display).
   static final _straightScreenQuotes = RegExp(r'(?<![0-9０-９])"[^"\r\n]*"');
 
-  bool _screenDetailHas(String detail, MemoryRow fact) {
-    final text = fact['text'] as String;
-    if (_excludedFactSpans(detail, text).isNotEmpty) return true;
+  bool _screenDetailHas(String detail, MemoryRow fact, {bool stored = false}) {
+    Iterable<({int start, int end})> spans(String input) =>
+        stored ? _recordedFactSpans(input, fact) : _excludedFactSpans(input, fact['text'] as String);
+    if (spans(detail).isNotEmpty) return true;
     Set<int>? straightOpeners;
     for (final match in _quotedScreenSentence.allMatches(detail)) {
       final quote = match[1]!;
@@ -1923,7 +1998,7 @@ class CompanionMemoryStore {
       // Keep the surrounding book-title brackets for the existing matcher.
       // Only the words inside this quote gain a sentence boundary.
       final opened = detail.replaceRange(match.start, start, '，');
-      if (_excludedFactSpans(opened, text).any((span) => span.start >= start && span.end <= end)) return true;
+      if (spans(opened).any((span) => span.start >= start && span.end <= end)) return true;
     }
     return false;
   }
@@ -1970,9 +2045,9 @@ class CompanionMemoryStore {
     final body = normalizeMemoryText(word.replaceFirst(RegExp(r'[。.!！?？]+$'), ''));
     if (body == word || body.isEmpty || RegExp(r'[。;；]|\.(?!\p{Nd})', unicode: true).hasMatch(body)) return;
     // Match both *outside* edges of each candidate. An internal ! in a title
-    // belongs to the literal. Newlines delimit clauses even beside whitespace.
-    const boundary = r'(?:[，,。;；!！?？\r\n]|\.(?!\p{Nd}))';
-    const space = r'[^\S\r\n]';
+    // belongs to the literal. Line and paragraph breaks delimit clauses even beside whitespace.
+    const boundary = r'(?:[，,。;；!！?？\r\n\v\f\u2028\u2029]|\.(?!\p{Nd}))';
+    const space = r'[^\S\r\n\v\f\u2028\u2029]';
     final literal = body.split(' ').map(RegExp.escape).join('$space+');
     final clause = RegExp('(?:^|$boundary)$space*(?=($literal)$space*(?:$boundary|\$))', unicode: true);
     final titleStarts = <int>[];
@@ -2053,8 +2128,49 @@ class CompanionMemoryStore {
     }
   }
 
+  // A stored exclusion may have been written when these four one-unit breaks
+  // were spaces inside clauses. Preserve the exact old and new matches.
+  Iterable<({int start, int end})> _recordedFactSpans(String text, MemoryRow fact) sync* {
+    final words = fact['text'] as String;
+    yield* _excludedFactSpans(text, words);
+    if (fact['legacy_clauses'] != false && _hardLineBreak.hasMatch(text)) {
+      yield* _excludedFactSpans(text.replaceAll(_hardLineBreak, ' '), words);
+    }
+  }
+
+  static final _hardLineBreak = RegExp(r'[\v\f\u2028\u2029]');
+
+  // Older readers already understand revision-bound UTF-16 ranges. Supply
+  // only the additional matches they lose by treating these breaks as spaces.
+  MemoryRow _saveLineBreakSpans(String text, int sourceRev, MemoryRow fact) {
+    if (!_hardLineBreak.hasMatch(text)) return fact;
+    final words = fact['text'] as String;
+    final older = _excludedFactSpans(text.replaceAll(_hardLineBreak, ' '), words).toSet();
+    final current = _excludedFactSpans(text, words).toSet();
+    final extra = current.difference(older);
+    if (fact['legacy_clauses'] != false) {
+      // After an edit, readers with either clause rule can mask this revision.
+      extra.addAll(older.difference(current));
+    }
+    if (extra.isEmpty) return fact;
+    final prior = _v19Spans(fact, sourceRev);
+    final retained = prior.take(fact['line_spans_from'] as int? ?? prior.length).toList();
+    return {
+      ...fact,
+      'v19_rev': sourceRev,
+      'line_spans_from': retained.length,
+      'v19_spans': [...retained, for (final span in extra) [span.start, span.end]],
+    };
+  }
+
   MemoryRow? _editedSourceExclusion(MemoryRow previous, String text, MemoryRow fact) {
     final words = fact['text'] as String;
+    // These trailing ranges describe the previous text. Recompute them on
+    // the edited wording; only true historical v19 ranges may transfer.
+    if (fact['line_spans_from'] case final int start) {
+      fact = Map.of(fact)..remove('line_spans_from')
+          ..['v19_spans'] = _v19Spans(fact, previous['source_rev'] as int).take(start).toList();
+    }
     final oldRanges = _v19Spans(fact, previous['source_rev'] as int);
     if (oldRanges.isNotEmpty) {
       final raw = previous['text'] as String;
@@ -2116,7 +2232,7 @@ class CompanionMemoryStore {
       if (kept.isNotEmpty) return {...fact, 'v19_rev': (previous['source_rev'] as int) + 1, 'v19_spans': kept};
     }
     if (fact.containsKey('v19_spans')) fact = Map.of(fact)..remove('v19_rev')..remove('v19_spans');
-    return _excludedFactSpans(text, words).isNotEmpty || _screenDetailContainsFact(previous, fact) ? fact : null;
+    return _recordedFactSpans(text, fact).isNotEmpty || _screenDetailContainsFact(previous, fact, stored: true) ? fact : null;
   }
 
   // An older writer can copy the whole entry into a new source revision.
@@ -2129,7 +2245,7 @@ class CompanionMemoryStore {
     if (excluded.isEmpty) return [text];
     final spans = [
       for (final fact in excluded) ...[
-        ..._excludedFactSpans(text, fact['text'] as String),
+        ..._recordedFactSpans(text, fact),
         for (final range in _v19Spans(fact, sourceRev))
           (start: range.first as int, end: range.last as int),
       ],
@@ -2159,7 +2275,7 @@ class CompanionMemoryStore {
     final view = {...source, 'text': quotes.join('\n'), 'quote_parts': quotes};
     for (final key in ['screen_saw', 'screen_app_label']) {
       final detail = source[key];
-      if (detail is String && excluded.any((fact) => _screenDetailHas(detail, fact))) view.remove(key);
+      if (detail is String && excluded.any((fact) => _screenDetailHas(detail, fact, stored: true))) view.remove(key);
     }
     return view;
   }
@@ -2168,7 +2284,7 @@ class CompanionMemoryStore {
     final current = sources.toList();
     final excluded = [for (final source in current) ..._sourceExcludedFacts(source)];
     for (final fact in excluded) {
-      if (_excludedFactSpans(text, fact['text'] as String).isEmpty) continue;
+      if (_recordedFactSpans(text, fact).isEmpty) continue;
       // A later independent original may explicitly supply the fact again.
       final restated = current.any((source) {
         if ((source['event_seq'] as int) <= (fact['after_seq'] as int)) return false;
@@ -3259,17 +3375,25 @@ class CompanionMemoryStore {
     if (category != 'chat') {
       // Only rows one of the two windows below can count. Settled rows are
       // kept forever, so reading them all grew with every request ever made.
+      // A dispatch can follow a backward clock change. Its earlier reservation or
+      // Host handoff becomes recent again only when the clock reaches that time.
       final rows = _db.select(
         '''
-        SELECT * FROM memory_requests WHERE category!='chat' AND state!='released'
-          AND (COALESCE(sent_at_ms,uncertain_at_ms,reserved_at_ms)>?
-            OR (sent_at_ms IS NULL AND uncertain_at_ms IS NULL AND state='reserved'))
+        WITH candidates AS (
+          SELECT * FROM memory_requests WHERE $_sharedBudgetRows AND $_latestRequestClock IS NULL
+          UNION ALL
+          SELECT * FROM memory_requests WHERE $_sharedBudgetRows AND $_latestRequestClock>?1
+        )
+        SELECT *, MAX(COALESCE(sent_at_ms,uncertain_at_ms,reserved_at_ms),
+                      CASE WHEN reserved_at_ms<=?2 THEN reserved_at_ms ELSE 0 END,
+                      CASE WHEN uncertain_at_ms<=?2 THEN uncertain_at_ms ELSE 0 END) AS budget_at_ms
+        FROM candidates WHERE budget_at_ms>?1 OR (sent_at_ms IS NULL AND uncertain_at_ms IS NULL AND state='reserved')
       ''',
-        [at - 30 * 86400000],
+        [at - 30 * 86400000, at],
       );
       final daily = rows.where((row) {
-        final attemptedAt = row['sent_at_ms'] ?? row['uncertain_at_ms'];
-        return attemptedAt == null ? row['state'] == 'reserved' : (attemptedAt as int) > at - 86400000;
+        if (row['sent_at_ms'] == null && row['uncertain_at_ms'] == null) return row['state'] == 'reserved';
+        return (row['budget_at_ms'] as int) > at - 86400000;
       }).toList();
       final expired = category == 'organize' ? _expiredFutureOrganizeReceipts(at) : const <String>{};
       final sameKind = daily.where((row) {
@@ -3300,8 +3424,7 @@ class CompanionMemoryStore {
         var monthly = reservedCost;
         if (monthly > monthlyLimit) return null;
         for (final row in rows) {
-          final time = row['sent_at_ms'] ?? row['uncertain_at_ms'] ?? row['reserved_at_ms'];
-          if ((time as int) <= at - 30 * 86400000 ||
+          if ((row['budget_at_ms'] as int) <= at - 30 * 86400000 ||
               row['provider'] != 'deepseek' ||
               row['model'] != 'deepseek-flash') {
             continue;
@@ -3357,8 +3480,9 @@ class CompanionMemoryStore {
     );
   });
 
-  void recordUsage(String id, Map<String, Object?> usage) => _transaction(() {
-    final row = _request(id);
+  void recordUsage(String id, Map<String, Object?> usage) => _transaction(() => _recordUsage(_request(id), usage));
+
+  void _recordUsage(Row row, Map<String, Object?> usage) {
     if (row['state'] == 'released' || (row['sent_at_ms'] == null && row['uncertain_at_ms'] == null)) throw _conflict;
     final raw = jsonEncode(usage);
     if (row['raw_usage'] != null) {
@@ -3387,9 +3511,32 @@ class CompanionMemoryStore {
       UPDATE memory_requests SET raw_usage=?,usage_semantics=?,input_uncached=?,input_cache_read=?,
         input_cache_write=?,output_tokens=?,estimated_cny=? WHERE id=?
     ''',
-      [raw, usage['usage_semantics'], input, read, write, output, cost == null ? null : cost / 100000000, id],
+      [raw, usage['usage_semantics'], input, read, write, output, cost == null ? null : cost / 100000000, row['id']],
     );
-  });
+  }
+
+  // Usage and the final state are committed separately. A completed stream can
+  // survive a process exit between those commits, even without token counts.
+  String? _completedRequestTerminal(Row row) {
+    final raw = row['raw_usage'];
+    if (raw is! String) return null;
+    try {
+      final usage = jsonDecode(raw);
+      if (usage is Map &&
+          usage['complete'] == true &&
+          usage['provider'] == row['provider'] &&
+          usage['model'] == row['model']) {
+        return switch (usage['terminal']) {
+          final String terminal && ('complete' || 'max_tokens' || 'refusal' ||
+              'tool_calls' || 'empty_response' || 'provider_error') => terminal,
+          _ => null,
+        };
+      }
+    } on FormatException {
+      // Older unreadable usage cannot establish how the stream ended.
+    }
+    return null;
+  }
 
   void finishRequest(String id, {required String terminal}) => _transaction(() {
     final row = _request(id);
@@ -3399,7 +3546,10 @@ class CompanionMemoryStore {
       return;
     }
     if (row['sent_at_ms'] == null && row['uncertain_at_ms'] != null) return;
-    if (row['terminal'] != null) return;
+    // Another owner may already have recovered this sent request as interrupted.
+    final completedAfterReopen = row['state'] == 'interrupted' && row['terminal'] == 'interrupted' &&
+        _completedRequestTerminal(row) == terminal;
+    if (row['terminal'] != null && !completedAfterReopen) return;
     _db.execute('UPDATE memory_requests SET state=?,terminal=? WHERE id=?', [
       row['sent_at_ms'] == null ? 'released' : 'finished',
       terminal,
@@ -3506,6 +3656,8 @@ class CompanionMemoryStore {
         throw _conflict;
       }
       if (incoming.state == 'unknown') {
+        // An outstanding read can outlive the owner that issued it.
+        if (delivery['state'] == 'settled') return false;
         final gaps = _canonicalJson(incoming.gaps);
         if (delivery['state'] == 'unknown' &&
             delivery['unknown_gaps'] == gaps &&
@@ -3636,7 +3788,10 @@ class CompanionMemoryStore {
           changed = true;
         }
       }
-      if (incoming.revision > oldRevision) {
+      // Older stores could requeue a settled snapshot on a late unknown reply.
+      final confirmsSettlement =
+          delivery['state'] == 'unknown' && incoming.state == 'settled' && incoming.revision == oldRevision;
+      if (incoming.revision > oldRevision || confirmsSettlement) {
         _db.execute(
           '''
           UPDATE memory_host_chat_deliveries SET state=?,snapshot_revision=?,snapshot_metadata=?,
@@ -3901,6 +4056,12 @@ class CompanionMemoryStore {
     return at;
   }
 
+  // A backwards clock can put the shown receipt before its reservation.
+  // Age it from the shown time until the reader reaches the original clock again.
+  static const _initiativeSpendAt = '''CASE
+    WHEN presented_at_ms < reserved_at_ms AND reserved_at_ms <= ?1 THEN reserved_at_ms
+    ELSE COALESCE(presented_at_ms,reserved_at_ms) END''';
+
   /// The App's existing strict v1/v2 reader owns legacy validation. A missing
   /// SQLite singleton is uninitialized, not permission to discard a bad key.
   MemoryRow? initiativeRecord() {
@@ -3910,10 +4071,10 @@ class CompanionMemoryStore {
     final at = _checkedNow();
     final spends = _db.select(
       '''
-      SELECT kind,COALESCE(presented_at_ms,reserved_at_ms) AS at FROM memory_initiative_spends
-      WHERE state!='released' AND COALESCE(presented_at_ms,reserved_at_ms)>? ORDER BY at,id
+      SELECT kind,$_initiativeSpendAt AS at FROM memory_initiative_spends
+      WHERE state!='released' AND $_initiativeSpendAt>?2 ORDER BY at,id
     ''',
-      [at - 86400000],
+      [at, at - 86400000],
     );
     return {
       'v': 2,
@@ -3982,6 +4143,7 @@ class CompanionMemoryStore {
     String? noticeEventId,
     String? noticePersonId,
     MemoryRow? memoryCandidate,
+    int? offsetMinutes,
   }) {
     if (memoryCandidate != null && (kind != 'signal' || followupId != null || noticeEventId != null)) {
       throw ArgumentError('A memory topic must be its own signal');
@@ -4004,10 +4166,10 @@ class CompanionMemoryStore {
       }
       final spent = _db.select(
         '''
-        SELECT *,COALESCE(presented_at_ms,reserved_at_ms) AS at FROM memory_initiative_spends
-        WHERE state!='released' AND COALESCE(presented_at_ms,reserved_at_ms)>? ORDER BY at,id
+        SELECT *,$_initiativeSpendAt AS at FROM memory_initiative_spends
+        WHERE state!='released' AND $_initiativeSpendAt>?2 ORDER BY at,id
       ''',
-        [nowMs - 86400000],
+        [nowMs, nowMs - 86400000],
       );
       if (spent.length >= maxPerDay || (spent.isNotEmpty && nowMs - (spent.last['at'] as int) < gapMs)) return null;
       if (noticeEventId != null && !_noticeMaySpeak(eventId: noticeEventId, personId: noticePersonId, nowMs: nowMs)) {
@@ -4018,6 +4180,7 @@ class CompanionMemoryStore {
                 memoryCandidate,
                 nowMs: nowMs,
                 characterId: memoryCandidate['character_id'] as String?,
+                offsetMinutes: offsetMinutes,
               ) ||
               _memoryInitiativeSpent(memoryCandidate['key']! as String))) {
         return null;
