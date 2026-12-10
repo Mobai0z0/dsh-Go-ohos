@@ -10541,7 +10541,7 @@ abstract class L10n {
   /// No description provided for @companionModelFullHint.
   ///
   /// In zh, this message translates to:
-  /// **'她这个会话的模型，看屏吐槽和整理记忆也跟着用'**
+  /// **'看屏吐槽、整理记忆也用它'**
   String get companionModelFullHint;
 
   /// No description provided for @companionModelFlash.
@@ -40308,18 +40308,6 @@ abstract class L10n {
   /// **'此刻 {online} 位同频 · 今天 {today} 位来过海边'**
   String porchPulse(int online, int today);
 
-  /// No description provided for @pulseOnline.
-  ///
-  /// In zh, this message translates to:
-  /// **'人在线'**
-  String get pulseOnline;
-
-  /// No description provided for @pulseOnlineLine.
-  ///
-  /// In zh, this message translates to:
-  /// **'此刻 {online} 人在线，今天 {today} 人来过'**
-  String pulseOnlineLine(int online, int today);
-
   /// No description provided for @porchPulseHidden.
   ///
   /// In zh, this message translates to:
@@ -44739,19 +44727,19 @@ abstract class L10n {
   /// No description provided for @tavernErrorNoKey.
   ///
   /// In zh, this message translates to:
-  /// **'先在设置里填 DeepSeek API Key'**
+  /// **'先在酒馆设置里配好模型：填 DeepSeek API Key，或加一个渠道'**
   String get tavernErrorNoKey;
 
   /// No description provided for @tavernKeyMissing.
   ///
   /// In zh, this message translates to:
-  /// **'还没填 DeepSeek API Key'**
+  /// **'还没配模型：填 DeepSeek Key，或加一个渠道'**
   String get tavernKeyMissing;
 
   /// No description provided for @tavernKeyMissingAction.
   ///
   /// In zh, this message translates to:
-  /// **'去填写'**
+  /// **'去配置'**
   String get tavernKeyMissingAction;
 
   /// No description provided for @tavernErrorBadKey.
@@ -48045,7 +48033,7 @@ abstract class L10n {
   /// No description provided for @tavernComposerNoKey.
   ///
   /// In zh, this message translates to:
-  /// **'填好 Key 就能开始'**
+  /// **'配好模型就能开始'**
   String get tavernComposerNoKey;
 
   /// No description provided for @tavernWriteOwn.
@@ -50052,6 +50040,24 @@ abstract class L10n {
   /// **'从 App 的渠道复制'**
   String get tavernChannelCopyFromApp;
 
+  /// No description provided for @tavernSetupDeepSeek.
+  ///
+  /// In zh, this message translates to:
+  /// **'填 DeepSeek API Key'**
+  String get tavernSetupDeepSeek;
+
+  /// No description provided for @tavernSetupChannelNote.
+  ///
+  /// In zh, this message translates to:
+  /// **'第三方、中转站或自己电脑上的模型'**
+  String get tavernSetupChannelNote;
+
+  /// No description provided for @tavernChannelFromApp.
+  ///
+  /// In zh, this message translates to:
+  /// **'酒馆改用 App 里的「{name}」'**
+  String tavernChannelFromApp(String name);
+
   /// No description provided for @tavernModelName.
   ///
   /// In zh, this message translates to:
@@ -51999,7 +52005,7 @@ abstract class L10n {
   /// No description provided for @usageStatsFooter.
   ///
   /// In zh, this message translates to:
-  /// **'仅统计功能次数、token 用量和设备/版本信息，不含对话、角色卡、文件和账号；App 开着时每几分钟发一次匿名在线心跳（每天换号，不记 IP）。不影响 Google ML Kit SDK 的统计。'**
+  /// **'仅统计功能次数、token 用量和设备/版本信息，不含对话、角色卡、文件和账号。不影响 Google ML Kit SDK 的统计。'**
   String get usageStatsFooter;
 
   /// No description provided for @usageNoticeBody.
@@ -52041,7 +52047,7 @@ abstract class L10n {
   /// No description provided for @usageStatsAndroidFooter.
   ///
   /// In zh, this message translates to:
-  /// **'上报匿名功能统计（不含对话、文件和账号），App 开着时每几分钟发一次匿名在线心跳。关闭后 Android 仅统计基础日活。'**
+  /// **'上报匿名功能统计（不含对话、文件和账号）。关闭后 Android 仅统计基础日活。'**
   String get usageStatsAndroidFooter;
 
   /// No description provided for @viewArtifactSaved.
@@ -54551,6 +54557,18 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'一整年，谢谢你每天都来'**
   String get visitMilestone365;
+
+  /// No description provided for @visitTopLine.
+  ///
+  /// In zh, this message translates to:
+  /// **'来过 {count} 天'**
+  String visitTopLine(int count);
+
+  /// No description provided for @visitStarsLine.
+  ///
+  /// In zh, this message translates to:
+  /// **'{stars} 人在 GitHub 点了 Star'**
+  String visitStarsLine(int stars);
 
   /// No description provided for @voiceSettingsTitle.
   ///

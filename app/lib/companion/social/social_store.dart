@@ -207,6 +207,15 @@ class SocialStore {
 
   int get revision => _db.select('SELECT revision FROM settings').single['revision'] as int;
 
+  SocialPace get pace {
+    final row = _db.select('SELECT pace,days,cap FROM settings').single;
+    return SocialPace(
+      pace: VisitPace.values.byName(row['pace'] as String),
+      customDays: row['days'] as int,
+      perNeighborDailyCap: row['cap'] as int?,
+    );
+  }
+
   ({int revision, int? pendingHosting}) get snapshotMetadata {
     final row = _db
         .select('SELECT revision, CASE WHEN hosting_dirty=1 THEN hosting_revision END AS pending_hosting FROM settings')
@@ -218,6 +227,8 @@ class SocialStore {
     final rows = _db.select('SELECT hosting_revision FROM settings WHERE hosting_dirty=1');
     return rows.isEmpty ? null : rows.single['hosting_revision'] as int;
   }
+
+  bool get hidden => _db.select('SELECT hidden FROM settings').single['hidden'] == 1;
 
   void hostingApplied(int revision) =>
       _db.execute('UPDATE settings SET hosting_dirty=0 WHERE hosting_revision=? AND hosting_dirty=1', [revision]);
@@ -531,6 +542,11 @@ class SocialStore {
         pairToken: row['pair_token'] as String?,
       ),
   ];
+
+  ({String fishId, Uint8List frame})? pendingMailById(int id) {
+    final row = _db.select('SELECT fish,frame FROM outbox WHERE id=?', [id]).firstOrNull;
+    return row == null ? null : (fishId: row['fish'] as String, frame: row['frame'] as Uint8List);
+  }
 
   bool hasPendingMail(int id) => _db.select('SELECT 1 FROM outbox WHERE id=?', [id]).isNotEmpty;
 

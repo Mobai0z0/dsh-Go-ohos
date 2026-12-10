@@ -6027,7 +6027,7 @@ class L10nEn extends L10n {
   String get companionModelTitle => 'Her model';
 
   @override
-  String get companionModelFullHint => 'Her conversation\'s model; her screen remarks and memory use it too';
+  String get companionModelFullHint => 'Screen remarks and memory use it too';
 
   @override
   String get companionModelFlash => 'DeepSeek Flash';
@@ -23135,19 +23135,6 @@ class L10nEn extends L10n {
   }
 
   @override
-  String get pulseOnline => 'online';
-
-  @override
-  String pulseOnlineLine(int online, int today) {
-    final intl.NumberFormat onlineNumberFormat = intl.NumberFormat.decimalPattern(localeName);
-    final String onlineString = onlineNumberFormat.format(online);
-    final intl.NumberFormat todayNumberFormat = intl.NumberFormat.decimalPattern(localeName);
-    final String todayString = todayNumberFormat.format(today);
-
-    return '$onlineString online now, $todayString came by today';
-  }
-
-  @override
   String get porchPulseHidden => 'Diving · neighbors can\'t find your home for now';
 
   @override
@@ -25640,13 +25627,14 @@ class L10nEn extends L10n {
   String get tavernNext => 'Next reply';
 
   @override
-  String get tavernErrorNoKey => 'Add a DeepSeek API key in Settings first';
+  String get tavernErrorNoKey =>
+      'Set up a model in Tavern settings first: a DeepSeek API key, or a channel of your own';
 
   @override
-  String get tavernKeyMissing => 'No DeepSeek API key yet';
+  String get tavernKeyMissing => 'No model yet: add a DeepSeek key, or a channel';
 
   @override
-  String get tavernKeyMissingAction => 'Add key';
+  String get tavernKeyMissingAction => 'Set up';
 
   @override
   String get tavernErrorBadKey => 'The API key was refused; check it in Settings';
@@ -27574,7 +27562,7 @@ class L10nEn extends L10n {
   }
 
   @override
-  String get tavernComposerNoKey => 'Add a key to begin';
+  String get tavernComposerNoKey => 'Set up a model to begin';
 
   @override
   String get tavernWriteOwn => 'Write your own character';
@@ -28703,6 +28691,17 @@ class L10nEn extends L10n {
   String get tavernChannelCopyFromApp => 'Copy from the app\'s channels';
 
   @override
+  String get tavernSetupDeepSeek => 'Add a DeepSeek API key';
+
+  @override
+  String get tavernSetupChannelNote => 'A third-party, relay or local model';
+
+  @override
+  String tavernChannelFromApp(String name) {
+    return 'The tavern now uses “$name” from the app';
+  }
+
+  @override
   String get tavernModelName => 'Model name';
 
   @override
@@ -29811,7 +29810,7 @@ class L10nEn extends L10n {
 
   @override
   String get usageStatsFooter =>
-      'Covers only dsh-go feature counts, token usage, and device/version info—no chats, cards, files, or accounts—plus an anonymous online heartbeat every few minutes while the app is open (renewed daily, no IP kept). Does not control Google ML Kit SDK.';
+      'Covers only dsh-go feature counts, token usage, and device/version info—no chats, cards, files, or accounts. Does not control Google ML Kit SDK.';
 
   @override
   String get usageNoticeBody => 'No chats or personal info.\nTurn off anytime.';
@@ -29833,7 +29832,7 @@ class L10nEn extends L10n {
 
   @override
   String get usageStatsAndroidFooter =>
-      'Sends anonymous feature stats (no chats, files, or accounts) and an anonymous online heartbeat every few minutes while the app is open. When off, Android collects daily active counts only.';
+      'Sends anonymous feature stats (no chats, files, or accounts). When off, Android collects daily active counts only.';
 
   @override
   String viewArtifactSaved(String value) {
@@ -31449,6 +31448,20 @@ class L10nEn extends L10n {
 
   @override
   String get visitMilestone365 => 'A whole year — thank you for every day';
+
+  @override
+  String visitTopLine(int count) {
+    String _temp0 = intl.Intl.pluralLogic(count, locale: localeName, other: '$count days here', one: '$count day here');
+    return '$_temp0';
+  }
+
+  @override
+  String visitStarsLine(int stars) {
+    final intl.NumberFormat starsNumberFormat = intl.NumberFormat.decimalPattern(localeName);
+    final String starsString = starsNumberFormat.format(stars);
+
+    return '$starsString stars on GitHub';
+  }
 
   @override
   String get voiceSettingsTitle => 'Voice';

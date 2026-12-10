@@ -5673,7 +5673,7 @@ class L10nZh extends L10n {
   String get companionModelTitle => '她的模型';
 
   @override
-  String get companionModelFullHint => '她这个会话的模型，看屏吐槽和整理记忆也跟着用';
+  String get companionModelFullHint => '看屏吐槽、整理记忆也用它';
 
   @override
   String get companionModelFlash => 'DeepSeek Flash';
@@ -21937,19 +21937,6 @@ class L10nZh extends L10n {
   }
 
   @override
-  String get pulseOnline => '人在线';
-
-  @override
-  String pulseOnlineLine(int online, int today) {
-    final intl.NumberFormat onlineNumberFormat = intl.NumberFormat.decimalPattern(localeName);
-    final String onlineString = onlineNumberFormat.format(online);
-    final intl.NumberFormat todayNumberFormat = intl.NumberFormat.decimalPattern(localeName);
-    final String todayString = todayNumberFormat.format(today);
-
-    return '此刻 $onlineString 人在线，今天 $todayString 人来过';
-  }
-
-  @override
   String get porchPulseHidden => '深潜中 · 邻居暂时找不到你家';
 
   @override
@@ -24334,13 +24321,13 @@ class L10nZh extends L10n {
   String get tavernNext => '下一个回答';
 
   @override
-  String get tavernErrorNoKey => '先在设置里填 DeepSeek API Key';
+  String get tavernErrorNoKey => '先在酒馆设置里配好模型：填 DeepSeek API Key，或加一个渠道';
 
   @override
-  String get tavernKeyMissing => '还没填 DeepSeek API Key';
+  String get tavernKeyMissing => '还没配模型：填 DeepSeek Key，或加一个渠道';
 
   @override
-  String get tavernKeyMissingAction => '去填写';
+  String get tavernKeyMissingAction => '去配置';
 
   @override
   String get tavernErrorBadKey => 'API Key 不对，去设置里检查一下';
@@ -26164,7 +26151,7 @@ class L10nZh extends L10n {
   }
 
   @override
-  String get tavernComposerNoKey => '填好 Key 就能开始';
+  String get tavernComposerNoKey => '配好模型就能开始';
 
   @override
   String get tavernWriteOwn => '自己写一个角色';
@@ -27270,6 +27257,17 @@ class L10nZh extends L10n {
   String get tavernChannelCopyFromApp => '从 App 的渠道复制';
 
   @override
+  String get tavernSetupDeepSeek => '填 DeepSeek API Key';
+
+  @override
+  String get tavernSetupChannelNote => '第三方、中转站或自己电脑上的模型';
+
+  @override
+  String tavernChannelFromApp(String name) {
+    return '酒馆改用 App 里的「$name」';
+  }
+
+  @override
   String get tavernModelName => '模型名';
 
   @override
@@ -28345,8 +28343,7 @@ class L10nZh extends L10n {
   String get usageStatsSection => '改进 DSH Go';
 
   @override
-  String get usageStatsFooter =>
-      '仅统计功能次数、token 用量和设备/版本信息，不含对话、角色卡、文件和账号；App 开着时每几分钟发一次匿名在线心跳（每天换号，不记 IP）。不影响 Google ML Kit SDK 的统计。';
+  String get usageStatsFooter => '仅统计功能次数、token 用量和设备/版本信息，不含对话、角色卡、文件和账号。不影响 Google ML Kit SDK 的统计。';
 
   @override
   String get usageNoticeBody => '不含对话和个人信息，可随时关闭';
@@ -28367,7 +28364,7 @@ class L10nZh extends L10n {
   String get usageUpgradeOff => '关闭';
 
   @override
-  String get usageStatsAndroidFooter => '上报匿名功能统计（不含对话、文件和账号），App 开着时每几分钟发一次匿名在线心跳。关闭后 Android 仅统计基础日活。';
+  String get usageStatsAndroidFooter => '上报匿名功能统计（不含对话、文件和账号）。关闭后 Android 仅统计基础日活。';
 
   @override
   String viewArtifactSaved(String value) {
@@ -29890,6 +29887,19 @@ class L10nZh extends L10n {
 
   @override
   String get visitMilestone365 => '一整年，谢谢你每天都来';
+
+  @override
+  String visitTopLine(int count) {
+    return '来过 $count 天';
+  }
+
+  @override
+  String visitStarsLine(int stars) {
+    final intl.NumberFormat starsNumberFormat = intl.NumberFormat.decimalPattern(localeName);
+    final String starsString = starsNumberFormat.format(stars);
+
+    return '$starsString 人在 GitHub 点了 Star';
+  }
 
   @override
   String get voiceSettingsTitle => '语音';
